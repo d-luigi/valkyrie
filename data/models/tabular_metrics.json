@@ -1,0 +1,61 @@
+{
+  "validation_strategy": "Spatial-Block Cross-Validation (Leave-One-Corridor-Out)",
+  "landslide_lightgbm": {
+    "precision": 0.9556,
+    "recall": 0.8805,
+    "f1_score": 0.9165,
+    "roc_auc": 0.9963,
+    "samples": 3728
+  },
+  "flood_xgboost": {
+    "precision": 0.977,
+    "recall": 0.9551,
+    "f1_score": 0.9659,
+    "roc_auc": 0.9998,
+    "samples": 3728
+  },
+  "top_landslide_features": [
+    [
+      "dist_to_road_m",
+      858.0
+    ],
+    [
+      "rain_24h_mm",
+      679.0
+    ],
+    [
+      "slope_deg",
+      421.0
+    ],
+    [
+      "max_slope_deg",
+      240.0
+    ],
+    [
+      "sar_water_fraction",
+      198.0
+    ]
+  ],
+  "top_flood_features": [
+    [
+      "sar_water_fraction",
+      0.4654
+    ],
+    [
+      "hand_m",
+      0.3168
+    ],
+    [
+      "rain_24h_mm",
+      0.101
+    ],
+    [
+      "rain_72h_mm",
+      0.0312
+    ],
+    [
+      "flow_accumulation",
+      0.021
+    ]
+  ]
+}

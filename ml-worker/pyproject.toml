@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "strata-ml"
+version = "0.1.0"
+description = "VALKRYE Python H3 + DEM geospatial terrain pipeline, PyTorch/OpenCV SAR vision, and LightGBM/XGBoost risk models"
+requires-python = ">=3.11"
+dependencies = [
+    "h3>=4.1.0",
+    "numpy>=1.26.0",
+    "scikit-learn>=1.5.0",
+    "lightgbm>=4.5.0",
+    "xgboost>=2.1.0",
+    "torch>=2.2.0",
+    "opencv-python-headless>=4.9.0",
+]
+
+[project.optional-dependencies]
+db = [
+    "psycopg[binary]>=3.1.0",
+]
+raster = [
+    "rasterio>=1.3.9",
+]
+dev = [
+    "pytest>=8.0.0",
+]
+
+[project.scripts]
+strata-ml = "strata_ml.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
