@@ -58,6 +58,8 @@ By default the API listens on `http://localhost:8080`:
 * `GET /api/v1/zones?corridor=all&hazard=both&time_offset=0` — H3 zone risk summary
 * `GET /api/v1/zones/:h3_index?hazard=both&time_offset=0` — *"Why is it Red?"* driver attribution & exposed assets
 * `GET /api/v1/alerts` & `WS /ws/alerts` — Active alerts & real-time stream
+* `GET /api/v1/history/events` — Recorded Northeast India landslides and floods
+* `GET /api/v1/history/replay` — Re-score a corridor with archived rainfall around an event
 * `GET/POST /api/v1/reports` — Human-in-the-loop field verification reports
 * `GET /tiles/risk/{z}/{x}/{y}.mvt?hazard=both&time_offset=0` — Mapbox Vector Tiles
 

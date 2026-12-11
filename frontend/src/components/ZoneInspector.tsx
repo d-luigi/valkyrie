@@ -6,6 +6,7 @@ import type { RiskTier, ScoredZoneView } from "@/lib/types";
 interface ZoneInspectorProps {
   zone: ScoredZoneView | null;
   onReportZone: (zone: ScoredZoneView) => void;
+  showReport?: boolean;
 }
 
 function tierStyles(tier: RiskTier): { badge: string; label: string; bar: string } {
@@ -37,7 +38,7 @@ function tierStyles(tier: RiskTier): { badge: string; label: string; bar: string
   }
 }
 
-export function ZoneInspector({ zone, onReportZone }: ZoneInspectorProps) {
+export function ZoneInspector({ zone, onReportZone, showReport = true }: ZoneInspectorProps) {
   if (!zone) {
     return (
       <aside className="flex h-full w-full flex-col items-center justify-center border-l border-neutral-200 bg-white p-8 text-center">
@@ -72,7 +73,7 @@ export function ZoneInspector({ zone, onReportZone }: ZoneInspectorProps) {
 
         <div className="mt-3.5">
           <div className="flex items-baseline justify-between">
-            <span className="text-xs text-neutral-500">Risk Score</span>
+            <span className="text-xs text-neutral-500">{showReport ? "Risk Score" : "Replay model score"}</span>
             <span className="text-xl font-semibold text-neutral-900 tabular-nums">
               {zone.risk_tier === "UNKNOWN" ? "—" : zone.risk_score.toFixed(0)}
               <span className="text-xs font-normal text-neutral-400"> / 100</span>
@@ -172,14 +173,16 @@ export function ZoneInspector({ zone, onReportZone }: ZoneInspectorProps) {
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={() => onReportZone(zone)}
-          className="flex w-full items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-3 py-2 text-xs font-medium text-white transition hover:bg-neutral-800"
-        >
-          <MapPin className="h-3.5 w-3.5" />
-          Log Field Report
-        </button>
+        {showReport && (
+          <button
+            type="button"
+            onClick={() => onReportZone(zone)}
+            className="flex w-full items-center justify-center gap-1.5 rounded-md bg-neutral-900 px-3 py-2 text-xs font-medium text-white transition hover:bg-neutral-800"
+          >
+            <MapPin className="h-3.5 w-3.5" />
+            Log Field Report
+          </button>
+        )}
       </div>
     </aside>
   );

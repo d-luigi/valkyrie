@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -58,6 +59,8 @@ func (s *Server) RegisterRoutes(r *gin.Engine, corsOrigins []string) {
 		v1.GET("/alerts/cap.xml", s.handleAlertsCAP)
 		v1.GET("/watchlists", s.handleWatchlists)
 		v1.GET("/models/metrics", s.handleModelMetrics)
+		v1.GET("/history/events", s.handleHistoryEvents)
+		v1.GET("/history/replay", s.handleHistoryReplay)
 		v1.GET("/ingestion/rainfall", s.handleLiveRainfall)
 		v1.GET("/reports", s.handleListReports)
 		v1.POST("/reports", s.handleCreateReport)
@@ -66,6 +69,191 @@ func (s *Server) RegisterRoutes(r *gin.Engine, corsOrigins []string) {
 	}
 
 	r.GET("/ws/alerts", s.handleAlertsWS)
+}
+
+type historyReplayStep struct {
+	OffsetHours         int                     `json:"offset_hours"`
+	ObservedAt          time.Time               `json:"observed_at"`
+	Rain24hMM           float64                 `json:"rain_24h_mm"`
+	Rain72hMM           float64                 `json:"rain_72h_mm"`
+	Rain7dMM            float64                 `json:"rain_7d_mm"`
+	Rain15dMM           float64                 `json:"rain_15d_mm"`
+	HighRiskZones       int                     `json:"high_risk_zones"`
+	CautionZones        int                     `json:"caution_zones"`
+	Zones               []models.ScoredZoneView `json:"zones"`
+	EventZone           *models.ScoredZoneView  `json:"event_zone"`
+	EventZoneDistanceKM float64                 `json:"event_zone_distance_km"`
+}
+
+func (s *Server) handleHistoryEvents(c *gin.Context) {
+	hazard := parseHazard(c.DefaultQuery("hazard", "both"))
+	corridorFilter := c.DefaultQuery("corridor", "all")
+	events, err := ingestion.FetchHistoricalEvents(c.Request.Context())
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		return
+	}
+	corridors, err := s.store.ListCorridors(c.Request.Context(), models.HazardBoth, 0, s.currentThresholds())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	filtered := make([]models.HistoricalEvent, 0, len(events))
+	for _, event := range events {
+		if hazard != models.HazardBoth && event.Hazard != hazard {
+			continue
+		}
+		corridor, ok := corridorForPoint(corridors, event.Longitude, event.Latitude)
+		if !ok || (corridorFilter != "all" && corridorFilter != corridor.ID) {
+			continue
+		}
+		event.CorridorID = corridor.ID
+		filtered = append(filtered, event)
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"events":  filtered,
+		"sources": []string{"NASA COOLR", "GDACS"},
+	})
+}
+
+func (s *Server) handleHistoryReplay(c *gin.Context) {
+	corridorID := c.Query("corridor")
+	if corridorID == "" || corridorID == "all" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "select a corridor before replaying an event"})
+		return
+	}
+	latitude, err := strconv.ParseFloat(c.Query("latitude"), 64)
+	if err != nil || latitude < -90 || latitude > 90 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid event latitude"})
+		return
+	}
+	longitude, err := strconv.ParseFloat(c.Query("longitude"), 64)
+	if err != nil || longitude < -180 || longitude > 180 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid event longitude"})
+		return
+	}
+	eventDate, ok := parseHistoryDate(c.Query("event_date"))
+	if !ok || eventDate.After(time.Now().Add(24*time.Hour)) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid event date"})
+		return
+	}
+
+	corridors, err := s.store.ListCorridors(c.Request.Context(), models.HazardBoth, 0, s.currentThresholds())
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		return
+	}
+	var corridor *models.CorridorSummary
+	for i := range corridors {
+		if corridors[i].ID == corridorID {
+			corridor = &corridors[i]
+			break
+		}
+	}
+	if corridor == nil || longitude < corridor.BBox[0] || longitude > corridor.BBox[2] || latitude < corridor.BBox[1] || latitude > corridor.BBox[3] {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "event does not fall inside the selected pilot corridor"})
+		return
+	}
+
+	offsets := []int{-168, -120, -72, -48, -24, 0, 24, 48}
+	snapshots, err := ingestion.FetchHistoricalRainSnapshots(c.Request.Context(), latitude, longitude, eventDate, offsets)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"error": err.Error()})
+		return
+	}
+	hazard := parseHazard(c.DefaultQuery("hazard", string(corridor.PrimaryHazard)))
+	steps := make([]historyReplayStep, 0, len(offsets))
+	for _, offset := range offsets {
+		snapshot := snapshots[offset]
+		zones, err := s.store.ListZonesAtSnapshot(c.Request.Context(), corridorID, hazard, snapshot, s.currentThresholds())
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+			return
+		}
+		step := historyReplayStep{
+			OffsetHours: offset,
+			ObservedAt:  snapshot.ObservedAt,
+			Rain24hMM:   snapshot.Rain24hMM,
+			Rain72hMM:   snapshot.Rain72hMM,
+			Rain7dMM:    snapshot.Rain7dMM,
+			Rain15dMM:   snapshot.Rain15dMM,
+			Zones:       zones,
+		}
+		bestDistance := math.MaxFloat64
+		for i := range zones {
+			zone := &zones[i]
+			if zone.RiskTier == models.TierHighRisk {
+				step.HighRiskZones++
+			} else if zone.RiskTier == models.TierCaution {
+				step.CautionZones++
+			}
+			distance := haversineKM(latitude, longitude, zone.CentroidLat, zone.CentroidLon)
+			if distance < bestDistance {
+				bestDistance = distance
+				copy := *zone
+				step.EventZone = &copy
+			}
+		}
+		if bestDistance < math.MaxFloat64 {
+			step.EventZoneDistanceKM = math.Round(bestDistance*100) / 100
+		}
+		steps = append(steps, step)
+	}
+
+	coverage := false
+	if len(steps) > 0 && steps[0].EventZone != nil && steps[0].EventZoneDistanceKM <= 5 {
+		coverage = true
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"event_id":           c.Query("event_id"),
+		"event_date":         eventDate,
+		"corridor_id":        corridorID,
+		"rain_source":        "Open-Meteo historical reanalysis",
+		"sar_available":      false,
+		"event_zone_covered": coverage,
+		"steps":              steps,
+	})
+}
+
+func parseHistoryDate(raw string) (time.Time, bool) {
+	if parsed, err := time.Parse(time.RFC3339, raw); err == nil {
+		return parsed, true
+	}
+	location, err := time.LoadLocation("Asia/Kolkata")
+	if err != nil {
+		location = time.FixedZone("IST", 5*60*60+30*60)
+	}
+	for _, layout := range []string{"2006-01-02", "2006-01-02T15:04:05"} {
+		if parsed, err := time.ParseInLocation(layout, raw, location); err == nil {
+			return parsed, true
+		}
+	}
+	return time.Time{}, false
+}
+
+func corridorForPoint(corridors []models.CorridorSummary, longitude, latitude float64) (models.CorridorSummary, bool) {
+	var selected models.CorridorSummary
+	bestDistance := math.MaxFloat64
+	for _, corridor := range corridors {
+		if longitude < corridor.BBox[0] || longitude > corridor.BBox[2] || latitude < corridor.BBox[1] || latitude > corridor.BBox[3] {
+			continue
+		}
+		distance := haversineKM(latitude, longitude, corridor.CenterLat, corridor.CenterLon)
+		if distance < bestDistance {
+			bestDistance = distance
+			selected = corridor
+		}
+	}
+	return selected, bestDistance < math.MaxFloat64
+}
+
+func haversineKM(lat1, lon1, lat2, lon2 float64) float64 {
+	const earthRadiusKM = 6371.0088
+	toRadians := func(degrees float64) float64 { return degrees * math.Pi / 180 }
+	dLat := toRadians(lat2 - lat1)
+	dLon := toRadians(lon2 - lon1)
+	a := math.Sin(dLat/2)*math.Sin(dLat/2) + math.Cos(toRadians(lat1))*math.Cos(toRadians(lat2))*math.Sin(dLon/2)*math.Sin(dLon/2)
+	return earthRadiusKM * 2 * math.Atan2(math.Sqrt(a), math.Sqrt(1-a))
 }
 
 func (s *Server) currentThresholds() scoring.ThresholdConfig {
@@ -406,15 +594,15 @@ func (s *Server) handleLiveRainfall(c *gin.Context) {
 }
 
 type capAlertDoc struct {
-	XMLName xml.Name   `xml:"alert"`
-	Xmlns   string     `xml:"xmlns,attr"`
-	ID      string     `xml:"identifier"`
-	Sender  string     `xml:"sender"`
-	Sent    string     `xml:"sent"`
-	Status  string     `xml:"status"`
-	MsgType string     `xml:"msgType"`
-	Scope   string     `xml:"scope"`
-	Info    []capInfo  `xml:"info"`
+	XMLName xml.Name  `xml:"alert"`
+	Xmlns   string    `xml:"xmlns,attr"`
+	ID      string    `xml:"identifier"`
+	Sender  string    `xml:"sender"`
+	Sent    string    `xml:"sent"`
+	Status  string    `xml:"status"`
+	MsgType string    `xml:"msgType"`
+	Scope   string    `xml:"scope"`
+	Info    []capInfo `xml:"info"`
 }
 
 type capInfo struct {

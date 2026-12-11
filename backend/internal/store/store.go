@@ -12,6 +12,7 @@ type Store interface {
 	Mode() string
 	ListCorridors(ctx context.Context, hazard models.HazardMode, timeOffset int, cfg scoring.ThresholdConfig) ([]models.CorridorSummary, error)
 	ListZones(ctx context.Context, corridorID string, hazard models.HazardMode, timeOffset int, cfg scoring.ThresholdConfig) ([]models.ScoredZoneView, error)
+	ListZonesAtSnapshot(ctx context.Context, corridorID string, hazard models.HazardMode, snapshot models.ZoneSnapshot, cfg scoring.ThresholdConfig) ([]models.ScoredZoneView, error)
 	GetZone(ctx context.Context, h3Index string, hazard models.HazardMode, timeOffset int, cfg scoring.ThresholdConfig) (*models.ScoredZoneView, error)
 	ListAlerts(ctx context.Context, corridorID string, hazard models.HazardMode, timeOffset int, cfg scoring.ThresholdConfig) ([]models.AlertItem, error)
 	ListReports(ctx context.Context, corridorID string) ([]models.FieldReport, error)

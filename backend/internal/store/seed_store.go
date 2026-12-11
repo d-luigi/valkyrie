@@ -280,6 +280,28 @@ func (s *SeedStore) ListZones(
 	return out, nil
 }
 
+// ListZonesAtSnapshot scores corridor terrain against a supplied historical weather snapshot.
+func (s *SeedStore) ListZonesAtSnapshot(
+	_ context.Context,
+	corridorID string,
+	hazard models.HazardMode,
+	snapshot models.ZoneSnapshot,
+	cfg scoring.ThresholdConfig,
+) ([]models.ScoredZoneView, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]models.ScoredZoneView, 0, len(s.zones))
+	for _, z := range s.zones {
+		if corridorID != "" && corridorID != "all" && z.CorridorID != corridorID {
+			continue
+		}
+		primary := s.corridorByID[z.CorridorID].PrimaryHazard
+		out = append(out, scoring.ScoreZone(z, snapshot, primary, hazard, cfg, s.mlRuntime))
+	}
+	return out, nil
+}
+
 func (s *SeedStore) GetZone(
 	_ context.Context,
 	h3Index string,

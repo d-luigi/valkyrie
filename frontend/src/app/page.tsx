@@ -3,6 +3,8 @@
 import dynamic from "next/dynamic";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AlertsAndReportsDrawer } from "@/components/AlertsAndReportsDrawer";
+import { HistoricalReplayDrawer } from "@/components/HistoricalReplayDrawer";
+import { ReplayTimeline } from "@/components/ReplayTimeline";
 import { TIME_STEPS, TimeTravelSlider } from "@/components/TimeTravelSlider";
 import { TopCommandBar } from "@/components/TopCommandBar";
 import { ZoneInspector } from "@/components/ZoneInspector";
@@ -13,6 +15,8 @@ import {
   getCapXmlUrl,
   getCorridors,
   getModelMetrics,
+  getHistoricalEvents,
+  getHistoryReplay,
   getReports,
   getWatchlists,
   getZones,
@@ -23,6 +27,8 @@ import type {
   CreateFieldReportPayload,
   FieldReport,
   HazardMode,
+  HistoricalEvent,
+  HistoryReplayResponse,
   HighwayWatchlistItem,
   ModelMetricsResponse,
   ScoredZoneView,
@@ -57,12 +63,74 @@ export default function StrataCommandCenterPage() {
   const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [drawerTab, setDrawerTab] = useState<"alerts" | "reports" | "watchlists" | "models">("alerts");
   const [apiError, setApiError] = useState<string | null>(null);
+  const [replayMode, setReplayMode] = useState(false);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [replayOffset, setReplayOffset] = useState(0);
+  const [historicalEvents, setHistoricalEvents] = useState<HistoricalEvent[]>([]);
+  const [selectedEvent, setSelectedEvent] = useState<HistoricalEvent | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [replayLoading, setReplayLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [replayData, setReplayData] = useState<HistoryReplayResponse | null>(null);
 
   useEffect(() => {
     getModelMetrics()
       .then(setModelMetrics)
       .catch(() => setModelMetrics(null));
   }, []);
+
+  useEffect(() => {
+    if (!replayMode) return;
+    let active = true;
+    setHistoryLoading(true);
+    setHistoryError(null);
+    getHistoricalEvents(selectedCorridor, hazard)
+      .then((items) => {
+        if (active) setHistoricalEvents(items);
+      })
+      .catch((err) => {
+        if (active) setHistoryError(err instanceof Error ? err.message : "Unable to fetch historical events");
+      })
+      .finally(() => {
+        if (active) setHistoryLoading(false);
+      });
+    return () => { active = false; };
+  }, [replayMode, selectedCorridor, hazard]);
+
+  useEffect(() => {
+    if (!replayMode || !selectedEvent) {
+      setReplayData(null);
+      return;
+    }
+    let active = true;
+    setReplayLoading(true);
+    setHistoryError(null);
+    getHistoryReplay(selectedEvent, hazard)
+      .then((data) => {
+        if (!active) return;
+        setReplayData(data);
+        const eventZone = data.steps.find((step) => step.offset_hours === 0)?.event_zone;
+        if (data.event_zone_covered && eventZone) setSelectedH3(eventZone.h3_index);
+      })
+      .catch((err) => {
+        if (active) setHistoryError(err instanceof Error ? err.message : "Unable to load event replay");
+      })
+      .finally(() => {
+        if (active) setReplayLoading(false);
+      });
+    return () => { active = false; };
+  }, [replayMode, selectedEvent, hazard]);
+
+  useEffect(() => {
+    if (!replayMode || !replayPlaying || !replayData?.steps.length) return;
+    const timer = window.setInterval(() => {
+      setReplayOffset((current) => {
+        const index = replayData.steps.findIndex((step) => step.offset_hours === current);
+        return replayData.steps[(index + 1) % replayData.steps.length].offset_hours;
+      });
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [replayMode, replayPlaying, replayData]);
 
   const refreshData = useCallback(async () => {
     try {
@@ -125,18 +193,48 @@ export default function StrataCommandCenterPage() {
     return () => window.clearInterval(timer);
   }, [playing]);
 
+  const replayStep = replayData?.steps.find((step) => step.offset_hours === replayOffset) ?? null;
+  const replayEventZone = replayStep?.event_zone ?? null;
+  const displayZones = useMemo(
+    () => replayMode ? replayStep?.zones ?? (selectedEvent ? [] : zones) : zones,
+    [replayMode, replayStep, selectedEvent, zones]
+  );
+
   const selectedZone = useMemo(
-    () => zones.find((z) => z.h3_index === selectedH3) ?? null,
-    [zones, selectedH3]
+    () => displayZones.find((z) => z.h3_index === selectedH3) ?? null,
+    [displayZones, selectedH3]
   );
 
   const highRiskCount = useMemo(() => {
     let high = 0;
-    for (const z of zones) {
+    for (const z of displayZones) {
       if (z.risk_tier === "HIGH_RISK") high++;
     }
     return high;
-  }, [zones]);
+  }, [displayZones]);
+
+  function toggleReplay() {
+    setDrawerOpen(false);
+    setReplayPlaying(false);
+    if (replayMode) {
+      setReplayMode(false);
+      setSelectedEvent(null);
+      setReplayData(null);
+      setReplayOffset(0);
+    } else {
+      setReplayMode(true);
+      setReplayOffset(0);
+    }
+  }
+
+  function selectHistoricalEvent(event: HistoricalEvent) {
+    setSelectedEvent(event);
+    setReplayData(null);
+    setReplayOffset(0);
+    setReplayPlaying(false);
+    setSelectedCorridor(event.corridor_id);
+    setHazard(event.hazard);
+  }
 
   async function handleSubmitReport(payload: CreateFieldReportPayload) {
     const created = await createReport(payload);
@@ -147,12 +245,26 @@ export default function StrataCommandCenterPage() {
     <div className="flex h-screen w-screen flex-col overflow-hidden bg-[#fafafa] text-neutral-900">
       <TopCommandBar
         hazard={hazard}
-        onHazardChange={setHazard}
+        onHazardChange={(next) => {
+          setHazard(next);
+          if (replayMode) {
+            setSelectedEvent(null);
+            setReplayData(null);
+          }
+        }}
         corridors={corridors}
         selectedCorridor={selectedCorridor}
-        onCorridorChange={setSelectedCorridor}
+        onCorridorChange={(next) => {
+          setSelectedCorridor(next);
+          if (replayMode) {
+            setSelectedEvent(null);
+            setReplayData(null);
+          }
+        }}
         highRiskCount={highRiskCount}
         drawerOpen={drawerOpen}
+        replayMode={replayMode}
+        onToggleReplay={toggleReplay}
         onToggleDrawer={() => {
           setDrawerTab("alerts");
           setDrawerOpen((o) => !o);
@@ -176,18 +288,22 @@ export default function StrataCommandCenterPage() {
         <div className="relative flex-1 min-h-[340px]">
           <TerrainMap3D
             corridors={corridors}
-            zones={zones}
+            zones={displayZones}
             selectedCorridor={selectedCorridor}
             selectedH3={selectedH3}
             hazard={hazard}
-            timeOffset={timeOffset}
+            timeOffset={replayMode ? replayOffset : timeOffset}
+            replayEvent={replayMode ? selectedEvent : null}
+            replayEventZone={replayMode ? replayEventZone : null}
             onSelectZone={(z) => setSelectedH3(z.h3_index)}
+            onSelectReplayEvent={selectHistoricalEvent}
           />
         </div>
 
         <div className="h-[360px] lg:h-auto lg:w-[380px] shrink-0 min-h-0">
           <ZoneInspector
             zone={selectedZone}
+            showReport={!replayMode}
             onReportZone={(z) => {
               setSelectedH3(z.h3_index);
               setDrawerTab("reports");
@@ -216,15 +332,36 @@ export default function StrataCommandCenterPage() {
         onSubmitReport={handleSubmitReport}
       />
 
-      <TimeTravelSlider
-        timeOffset={timeOffset}
-        onTimeOffsetChange={(offset) => {
-          setPlaying(false);
-          setTimeOffset(offset);
-        }}
-        playing={playing}
-        onTogglePlay={() => setPlaying((p) => !p)}
+      <HistoricalReplayDrawer
+        open={replayMode}
+        loading={historyLoading || replayLoading}
+        error={historyError}
+        events={historicalEvents}
+        selectedEvent={selectedEvent}
+        replay={replayData}
+        onClose={toggleReplay}
+        onSelectEvent={selectHistoricalEvent}
       />
+
+      {replayMode ? (
+        <ReplayTimeline
+          steps={replayData?.steps ?? []}
+          offset={replayOffset}
+          onOffsetChange={(offset) => { setReplayPlaying(false); setReplayOffset(offset); }}
+          playing={replayPlaying}
+          onTogglePlay={() => setReplayPlaying((p) => !p)}
+        />
+      ) : (
+        <TimeTravelSlider
+          timeOffset={timeOffset}
+          onTimeOffsetChange={(offset) => {
+            setPlaying(false);
+            setTimeOffset(offset);
+          }}
+          playing={playing}
+          onTogglePlay={() => setPlaying((p) => !p)}
+        />
+      )}
     </div>
   );
 }

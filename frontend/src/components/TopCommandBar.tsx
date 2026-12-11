@@ -1,6 +1,6 @@
 "use client";
 
-import { Bell, ChevronDown, Layers, Mountain, Waves } from "lucide-react";
+import { Bell, ChevronDown, History, Layers, Mountain, Waves } from "lucide-react";
 import type { CorridorSummary, HazardMode } from "@/lib/types";
 
 interface TopCommandBarProps {
@@ -12,6 +12,8 @@ interface TopCommandBarProps {
   highRiskCount: number;
   drawerOpen: boolean;
   onToggleDrawer: () => void;
+  replayMode: boolean;
+  onToggleReplay: () => void;
 }
 
 const HAZARD_OPTIONS: { value: HazardMode; label: string; icon: typeof Layers }[] = [
@@ -29,6 +31,8 @@ export function TopCommandBar({
   highRiskCount,
   drawerOpen,
   onToggleDrawer,
+  replayMode,
+  onToggleReplay,
 }: TopCommandBarProps) {
   return (
     <header className="z-30 flex h-13 shrink-0 items-center justify-between gap-4 border-b border-neutral-200 bg-white px-5">
@@ -91,6 +95,19 @@ export function TopCommandBar({
             );
           })}
         </div>
+
+        <button
+          type="button"
+          onClick={onToggleReplay}
+          className={`inline-flex items-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium transition ${
+            replayMode
+              ? "border-neutral-900 bg-neutral-900 text-white"
+              : "border-neutral-200 bg-white text-neutral-800 hover:bg-neutral-50"
+          }`}
+        >
+          <History className="h-3.5 w-3.5" />
+          <span>Replay</span>
+        </button>
 
         <button
           type="button"

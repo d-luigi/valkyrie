@@ -5,6 +5,8 @@ import type {
   FieldReport,
   HazardMode,
   HealthResponse,
+  HistoricalEvent,
+  HistoryReplayResponse,
   HighwayWatchlistItem,
   ModelMetricsResponse,
   ScoredZoneView,
@@ -121,6 +123,31 @@ export async function getWatchlists(
 
 export function getModelMetrics(): Promise<ModelMetricsResponse> {
   return fetchJSON<ModelMetricsResponse>("/api/v1/models/metrics");
+}
+
+export async function getHistoricalEvents(
+  corridorId: string,
+  hazard: HazardMode
+): Promise<HistoricalEvent[]> {
+  const data = await fetchJSON<{ events: HistoricalEvent[] }>(
+    `/api/v1/history/events?corridor=${encodeURIComponent(corridorId)}&hazard=${encodeURIComponent(hazard)}`
+  );
+  return data.events ?? [];
+}
+
+export function getHistoryReplay(
+  event: HistoricalEvent,
+  hazard: HazardMode
+): Promise<HistoryReplayResponse> {
+  const params = new URLSearchParams({
+    event_id: event.id,
+    corridor: event.corridor_id,
+    hazard,
+    latitude: String(event.latitude),
+    longitude: String(event.longitude),
+    event_date: event.start_date,
+  });
+  return fetchJSON<HistoryReplayResponse>(`/api/v1/history/replay?${params.toString()}`);
 }
 
 export function getCapXmlUrl(hazard: HazardMode, timeOffset: number): string {

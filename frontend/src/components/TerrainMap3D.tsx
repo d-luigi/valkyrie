@@ -3,10 +3,10 @@
 import { useEffect, useRef, useState } from "react";
 import maplibregl, { type StyleSpecification } from "maplibre-gl";
 import { MapboxOverlay } from "@deck.gl/mapbox";
-import { PathLayer, PolygonLayer } from "@deck.gl/layers";
+import { PathLayer, PolygonLayer, ScatterplotLayer } from "@deck.gl/layers";
 import { Mountain, ScanLine } from "lucide-react";
 import { getMvtTileUrl } from "@/lib/api";
-import type { CorridorSummary, HazardMode, RiskTier, ScoredZoneView } from "@/lib/types";
+import type { CorridorSummary, HazardMode, HistoricalEvent, RiskTier, ScoredZoneView } from "@/lib/types";
 
 interface TerrainMap3DProps {
   corridors: CorridorSummary[];
@@ -16,6 +16,9 @@ interface TerrainMap3DProps {
   hazard: HazardMode;
   timeOffset: number;
   onSelectZone: (zone: ScoredZoneView) => void;
+  replayEvent: HistoricalEvent | null;
+  replayEventZone: ScoredZoneView | null;
+  onSelectReplayEvent: (event: HistoricalEvent) => void;
 }
 
 function tierFillRgba(tier: RiskTier, selected: boolean): [number, number, number, number] {
@@ -96,6 +99,9 @@ export function TerrainMap3D({
   hazard,
   timeOffset,
   onSelectZone,
+  replayEvent,
+  replayEventZone,
+  onSelectReplayEvent,
 }: TerrainMap3DProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const sarCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -107,6 +113,8 @@ export function TerrainMap3D({
 
   const onSelectZoneRef = useRef(onSelectZone);
   onSelectZoneRef.current = onSelectZone;
+  const onSelectReplayEventRef = useRef(onSelectReplayEvent);
+  onSelectReplayEventRef.current = onSelectReplayEvent;
 
   const [terrain3D, setTerrain3D] = useState(true);
   const [swipeEnabled, setSwipeEnabled] = useState(false);
@@ -204,6 +212,17 @@ export function TerrainMap3D({
   }, [selectedCorridor, corridors, terrain3D]);
 
   useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !replayEvent) return;
+    map.flyTo({
+      center: [replayEvent.longitude, replayEvent.latitude],
+      zoom: Math.max(10, map.getZoom()),
+      pitch: terrain3D ? 46 : 0,
+      duration: 800,
+    });
+  }, [replayEvent, terrain3D]);
+
+  useEffect(() => {
     const overlay = overlayRef.current;
     if (!overlay) return;
 
@@ -265,10 +284,46 @@ export function TerrainMap3D({
       },
     });
 
-    overlay.setProps({
-      layers: [riverLayer, roadLayer, hexLayer],
+    const eventLayer = new ScatterplotLayer<HistoricalEvent>({
+      id: "valkrye-history-event",
+      data: replayEvent ? [replayEvent] : [],
+      pickable: true,
+      stroked: true,
+      filled: true,
+      radiusMinPixels: 7,
+      radiusMaxPixels: 14,
+      lineWidthMinPixels: 2,
+      getPosition: (d) => [d.longitude, d.latitude],
+      getRadius: 180,
+      getFillColor: (d) => d.hazard === "flood" ? [14, 165, 233, 255] : [220, 38, 38, 255],
+      getLineColor: [255, 255, 255, 255],
+      onClick: (info) => {
+        if (info.object) onSelectReplayEventRef.current(info.object);
+      },
+      updateTriggers: { getFillColor: [replayEvent?.id] },
     });
-  }, [zones, corridors, selectedCorridor, selectedH3, hazard, timeOffset, terrain3D]);
+
+    const recordedEventZoneLayer = new PolygonLayer<ScoredZoneView>({
+      id: "valkrye-history-event-zone",
+      data: replayEventZone ? [replayEventZone] : [],
+      pickable: false,
+      extruded: true,
+      filled: false,
+      stroked: true,
+      elevationScale: terrain3D ? 14 : 0,
+      getPolygon: (d) => d.polygon,
+      getElevation: (d) => (d.risk_tier === "UNKNOWN" ? 25 : 10 + d.risk_score * 1.1),
+      getLineColor: replayEvent?.hazard === "flood" ? [14, 165, 233, 255] : [220, 38, 38, 255],
+      getLineWidth: 5,
+      lineWidthMinPixels: 3,
+      lineWidthMaxPixels: 5,
+      updateTriggers: { getLineColor: [replayEvent?.id], getElevation: [hazard, timeOffset, terrain3D] },
+    });
+
+    overlay.setProps({
+      layers: [riverLayer, roadLayer, hexLayer, recordedEventZoneLayer, eventLayer],
+    });
+  }, [zones, corridors, selectedCorridor, selectedH3, hazard, timeOffset, terrain3D, replayEvent, replayEventZone]);
 
   useEffect(() => {
     const map = mapRef.current;

@@ -168,6 +168,51 @@ func (p *PostgresStore) ListZones(
 	return out, rows.Err()
 }
 
+// ListZonesAtSnapshot scores static terrain against a supplied historical weather snapshot.
+func (p *PostgresStore) ListZonesAtSnapshot(
+	ctx context.Context,
+	corridorID string,
+	hazard models.HazardMode,
+	snapshot models.ZoneSnapshot,
+	cfg scoring.ThresholdConfig,
+) ([]models.ScoredZoneView, error) {
+	query := `
+		SELECT
+			z.h3_index, z.corridor_id, z.resolution, z.centroid_lon, z.centroid_lat,
+			ST_AsGeoJSON(z.geom)::text,
+			z.elevation_m, z.slope_deg, z.max_slope_deg, z.aspect_deg, z.curvature,
+			z.twi, z.dist_to_road_m, z.dist_to_fault_m, z.ndvi,
+			z.hand_m, z.flow_accumulation, z.drainage_density, z.dist_to_river_m,
+			z.exposed_bridges, z.exposed_clinics, z.exposed_hwy_km,
+			z.highway_name, z.locality_name, z.data_quality_ok,
+			c.primary_hazard,
+			s.observed_at, s.time_offset_hours,
+			s.rain_1h_mm, s.rain_3h_mm, s.rain_24h_mm, s.rain_72h_mm,
+			s.rain_7d_mm, s.rain_15d_mm, s.api_index, s.upstream_rain_mm,
+			s.sar_water_fraction, s.sar_coherence_drop, s.sar_occluded
+		FROM h3_zones z
+		JOIN corridors c ON c.id = z.corridor_id
+		JOIN latest_zone_snapshots s ON s.h3_index = z.h3_index AND s.time_offset_hours = 0
+		WHERE ($1 = '' OR $1 = 'all' OR z.corridor_id = $1)
+		ORDER BY z.h3_index
+	`
+	rows, err := p.pool.Query(ctx, query, corridorID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []models.ScoredZoneView
+	for rows.Next() {
+		zone, _, primary, err := scanZoneRow(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, scoring.ScoreZone(zone, snapshot, primary, hazard, cfg))
+	}
+	return out, rows.Err()
+}
+
 func (p *PostgresStore) GetZone(
 	ctx context.Context,
 	h3Index string,
@@ -319,6 +364,14 @@ type rowScanner interface {
 }
 
 func scanAndScoreRow(r rowScanner, mode models.HazardMode, cfg scoring.ThresholdConfig) (models.ScoredZoneView, error) {
+	z, s, primaryHazard, err := scanZoneRow(r)
+	if err != nil {
+		return models.ScoredZoneView{}, err
+	}
+	return scoring.ScoreZone(z, s, primaryHazard, mode, cfg), nil
+}
+
+func scanZoneRow(r rowScanner) (models.H3Zone, models.ZoneSnapshot, models.HazardMode, error) {
 	var z models.H3Zone
 	var s models.ZoneSnapshot
 	var geomJSON string
@@ -339,7 +392,7 @@ func scanAndScoreRow(r rowScanner, mode models.HazardMode, cfg scoring.Threshold
 		&s.SARWaterFraction, &s.SARCoherenceDrop, &s.SAROccluded,
 	)
 	if err != nil {
-		return models.ScoredZoneView{}, err
+		return models.H3Zone{}, models.ZoneSnapshot{}, "", err
 	}
 
 	var polyGeom struct {
@@ -348,5 +401,5 @@ func scanAndScoreRow(r rowScanner, mode models.HazardMode, cfg scoring.Threshold
 	if err := json.Unmarshal([]byte(geomJSON), &polyGeom); err == nil && len(polyGeom.Coordinates) > 0 {
 		z.Polygon = polyGeom.Coordinates[0]
 	}
-	return scoring.ScoreZone(z, s, models.HazardMode(primaryHazard), mode, cfg), nil
+	return z, s, models.HazardMode(primaryHazard), nil
 }

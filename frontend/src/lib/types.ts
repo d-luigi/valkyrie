@@ -85,6 +85,45 @@ export interface AlertItem {
   drivers: DriverAttribution[];
 }
 
+export interface HistoricalEvent {
+  id: string;
+  hazard: Exclude<HazardMode, "both">;
+  title: string;
+  location: string;
+  description: string;
+  source: string;
+  source_url: string;
+  start_date: string;
+  longitude: number;
+  latitude: number;
+  corridor_id: string;
+  severity: string;
+}
+
+export interface HistoryReplayStep {
+  offset_hours: number;
+  observed_at: string;
+  rain_24h_mm: number;
+  rain_72h_mm: number;
+  rain_7d_mm: number;
+  rain_15d_mm: number;
+  high_risk_zones: number;
+  caution_zones: number;
+  zones: ScoredZoneView[];
+  event_zone: ScoredZoneView | null;
+  event_zone_distance_km: number;
+}
+
+export interface HistoryReplayResponse {
+  event_id: string;
+  event_date: string;
+  corridor_id: string;
+  rain_source: string;
+  sar_available: boolean;
+  event_zone_covered: boolean;
+  steps: HistoryReplayStep[];
+}
+
 export interface FieldReport {
   id: number;
   h3_index: string;
